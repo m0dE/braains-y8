@@ -6,7 +6,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <title>Braains.io Original</title>
   <style>
-    html, body { margin: 0; height: 100%; background: #1d2b1f; color: #fff; font: 14px Arial, Helvetica, sans-serif; overflow: hidden; user-select: none; font-variant-numeric: tabular-nums; }
+    /* The background is html's only: a body background would cover the WebGL view (client/gfx.ts),
+       which sits under the page at z-index -1 (the green screen of 2026-12-05). */
+    html { background: #1d2b1f; }
+    html, body { margin: 0; height: 100%; color: #fff; font: 14px Arial, Helvetica, sans-serif; overflow: hidden; user-select: none; font-variant-numeric: tabular-nums; }
     canvas { display: block; width: 100vw; height: 100vh; }
     #top { position: fixed; top: 10px; left: 0; right: 0; font-size: 20px; font-weight: bold; text-shadow: 0 0 4px #000, 0 0 2px #000; pointer-events: none; text-align: center; }
     #right { position: fixed; top: 10px; right: 10px; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; pointer-events: none; }
@@ -302,10 +305,13 @@
     }
     button.big { display: block; margin: 10px auto 0; padding: 6px 18px; font: bold 14px Arial, Helvetica, sans-serif; color: #fff; background: #955f3b; border: 2px solid #6b3f22; border-radius: 6px; }
     /* "Earn faster" under the score: opens the invite-your-friends panel (Crew Bonds). */
-    #earnbtn { pointer-events: auto; margin: 3px 0 3px auto; display: block; padding: 3px 10px; font: bold 12px Arial, Helvetica, sans-serif; color: #fff; text-shadow: none; background: #ef6c00; border: 2px solid #a84300; border-radius: 6px; box-shadow: 0 0 6px rgba(0,0,0,.5); cursor: pointer; animation: earnpulse 2.4s ease-in-out infinite; }
+    #earnbtn { pointer-events: auto; margin: 3px 0 3px auto; display: block; padding: 3px 10px; font: bold 12px Arial, Helvetica, sans-serif; color: #fff; text-shadow: none; background: #ef6c00; border: 2px solid #a84300; border-radius: 6px; box-shadow: 0 0 6px rgba(0,0,0,.5); cursor: pointer; position: relative; }
     #earnbtn.hidden { display: none; }
     #earnbtn:hover { background: #fb8c00; }
-    @keyframes earnpulse { 0%, 100% { box-shadow: 0 0 6px rgba(0,0,0,.5); } 50% { box-shadow: 0 0 10px #ffb12b; } }
+    /* The pulse fades an orange glow in and out (opacity, run by the compositor) instead of animating
+       box-shadow, which the page had to restyle and repaint every frame. */
+    #earnbtn::after { content: ''; position: absolute; inset: -2px; border-radius: inherit; box-shadow: 0 0 10px #ffb12b; opacity: 0; pointer-events: none; animation: earnpulse 2.4s ease-in-out infinite; }
+    @keyframes earnpulse { 0%, 100% { opacity: 0; } 50% { opacity: 1; } }
     body.touchui #earnbtn { margin: 4px auto 0 0; padding: 2px 8px; font-size: 11px; }
     #earn { z-index: 40; width: min(520px, 94vw); font-size: 14px; line-height: 1.35; }
     #earn h3 { color: #e65100; margin: 0 34px 8px; }

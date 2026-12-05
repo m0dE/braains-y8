@@ -3673,8 +3673,8 @@
   ],
   "files": {
     "sim.js": {
-      "sha256": "9058a97f48e8b54d52e2a45808ad95d03058c9d4d406622cdbc0375aefcba5fe",
-      "bytes": 582598
+      "sha256": "a3cc2a16ecc2cd9cfb2c95c20aa77f689e93d01e23cc4f2fbba70059507f0100",
+      "bytes": 583151
     },
     "client/moddio-worker.js": {
       "sha256": "cd80b16509d2d11d6dcad6a183e5bbaf426d1356be93c1db812b02b5e8e1ce50",
@@ -3685,12 +3685,12 @@
       "bytes": 123305
     },
     "client/main.js": {
-      "sha256": "afe6abe701f9199ea0d7f375603cef95745d5cc47f39adbb86863e7fe61aeafc",
-      "bytes": 770492
+      "sha256": "3c1f654a4576ccc060807be43be700e9c6825e7e05dec53f6f5e8b00c2de56a0",
+      "bytes": 786598
     },
     "client/index.html": {
-      "sha256": "0d241d47c65678f303f1a1d076e8d9c99f6dfceb990372512c8ae36cf51b589d",
-      "bytes": 40712
+      "sha256": "229d3da28212f70c133cdb6d398b707d11d9bb96f1e7b148236f489cd584f2b0",
+      "bytes": 41225
     },
     "assets/ai-zombie-0oDaWUo6j6.png": {
       "sha256": "3396f868ba563d9fce9efe9d5b7476de427f7fb4278d0a88ab1b1b15cc7a61ae",
