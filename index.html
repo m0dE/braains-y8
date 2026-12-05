@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <link rel="icon" href="data:,">
+  <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+  <title>Braains.io Original</title>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+    #moddio-game { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; display: block; }
+    #moddio-overlay { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: #ddd; font: 15px system-ui, sans-serif; background: #000; z-index: 2; text-align: center; padding: 16px; }
+    #moddio-overlay[hidden] { display: none; }
+    #moddio-overlay:empty::after { content: ''; width: 28px; height: 28px; border-radius: 50%; border: 3px solid #444; border-top-color: #ddd; animation: moddio-spin 0.8s linear infinite; }
+    #moddio-overlay button { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid #666; background: #222; color: #fff; cursor: pointer; }
+    @keyframes moddio-spin { to { transform: rotate(360deg); } }
+  </style>
+  <script async src="https://cdn.y8.com/minimal-sdk/2-0/y8.min.js"></script>
+  <script type="application/json" id="moddio-export">{"v":1,"target":"y8","site":"https://www.modd.io","game":"braainsio","sim":"9058a97f48e8b54d52e2a45808ad95d03058c9d4d406622cdbc0375aefcba5fe","menu":false,"title":"Braains.io Original","y8":{"appId":"6b0f20b910af6932f0c4860e","gameId":"296997"}}</script>
+</head>
+<body>
+  <iframe id="moddio-game" title="Braains.io Original" allow="autoplay; fullscreen; gamepad; clipboard-write"></iframe>
+  <div id="moddio-overlay"></div>
+  <script src="portal.js"></script>
+</body>
+</html>
