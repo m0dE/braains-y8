@@ -4,7 +4,13 @@
   var cfg = JSON.parse(document.getElementById('moddio-export').textContent);
   var frame = document.getElementById('moddio-game');
   var overlay = document.getElementById('moddio-overlay');
+  var dialog = document.getElementById('moddio-dialog');
+  var versionLine = document.getElementById('moddio-version');
   var GUEST_KEY = 'moddio:portal-guest:' + cfg.game;
+  // The version the frame runs: cfg.sim (a pinned export's game/), else the live version's (followLive).
+  var live = null; // { version, label, sim, frame, menu } from /api/portal/live
+  var sim = cfg.sim;
+  var menu = cfg.menu === true;
 
   function settle(p, ms) { return Promise.race([Promise.resolve(p), new Promise(function (r) { setTimeout(r, ms); })]); }
   function log() { try { console.log.apply(console, ['[moddio portal]'].concat([].slice.call(arguments))); } catch (e) { /* no console */ } }
@@ -16,7 +22,7 @@
   function plain() {
     return {
       name: 'none', init: function () { return Promise.resolve(); }, loadingStart: noop, loadingDone: noop, gameplayStart: noop, gameplayStop: noop, happytime: noop,
-      midgame: function () { return Promise.resolve(); }, rewarded: function () { return Promise.resolve(false); }, user: function () { return Promise.resolve(null); },
+      midgame: function () { return Promise.resolve(); }, rewarded: function () { return Promise.resolve(false); },
     };
   }
   function crazygames() {
@@ -24,6 +30,8 @@
     a.name = 'crazygames';
     var sdk = function () { return window.CrazyGames && window.CrazyGames.SDK; };
     var on = false;
+    /** The SDK once it works here (on CrazyGames or localhost), else null. */
+    a.sdk = function () { return on ? sdk() : null; };
     a.init = function () {
       if (!sdk()) { log('the CrazyGames SDK did not load'); return Promise.resolve(); }
       return Promise.resolve(sdk().init()).then(function () {
@@ -54,14 +62,6 @@
     };
     a.midgame = function (pause) { return ad('midgame', pause).then(function () {}); };
     a.rewarded = function (pause) { return ad('rewarded', pause); };
-    // The player's CrazyGames account, when they are signed in there: modd.io checks the token.
-    a.user = function () {
-      if (!on || !sdk().user || !sdk().user.isUserAccountAvailable) return Promise.resolve(null);
-      return Promise.resolve(sdk().user.getUser()).then(function (u) {
-        if (!u) return null;
-        return Promise.resolve(sdk().user.getUserToken({ signingKeyType: 'IN_GAME_AUTH' })).then(function (t) { return t ? { token: t } : null; });
-      }).catch(function () { return null; });
-    };
     return a;
   }
   function poki() {
@@ -181,6 +181,24 @@
   }
   var portal = y8();
 
+  // ---- What a portal's build adds (the CrazyGames build: chat and sign-in, portal-chat.ts) ---------------------
+  var ext = {
+    /** Before the game's frame loads: a sign-in, waited on for a few seconds. */
+    init: function () { return Promise.resolve(); },
+    /** The room the player is in now (null: none). */
+    room: noop,
+    /** A message from the game this build handles itself: true if it did. */
+    message: function () { return false; },
+    /** The game's frame loaded (its window). */
+    frameLoaded: noop,
+    /** An element of this build's own UI (the page leaves its focus alone). */
+    owns: function () { return false; },
+    /** The signed-in player's portal token (modd.io), else ''. */
+    token: function () { return ''; },
+    /** modd.io ended the sign-in (401 signed_out): the player is a guest again. */
+    signedOut: noop,
+  };
+
   // ---- Portal events: the game's own calls, else the defaults ---------------------------------
   var loaded = false, playing = false, manual = false, adBusy = false;
   // The game's SDK knows portals (@moddio/client portal.ts says hello as it loads): it reports
@@ -192,6 +210,7 @@
     if (on === playing) return;
     playing = on;
     if (on) portal.gameplayStart(); else portal.gameplayStop();
+    showVersion();
   }
   function pauseGame(paused) {
     toFrame({ type: 'moddio:ad-pause', paused: paused });
@@ -218,69 +237,115 @@
 
   // ---- modd.io: tickets and servers -----------------------------------------------------------
   var join = null; // { ticket, expiresAt, room, roomUrl, player, used }
-  var atMenu = cfg.menu === true;
+  var atMenu = menu;
   var joining = null;
   var lastSwitch = 0;
-  // The portal account's token, asked for again for every join: CrazyGames' last an hour (its SDK
-  // refreshes them), and a stale one would make the player someone else mid-session.
-  function accountToken() { return settle(portal.user(), 4000).then(function (u) { return u && u.token ? u.token : null; }, function () { return null; }); }
+  var versionLabel = ''; // "Version 119": the version the export's rooms run
+  var replaced = false; // the player joined again in another tab, which has the seat now
+  // A click in the game's frame activates this page too; a browser without userActivation is trusted.
+  function clicked() { return !navigator.userActivation || navigator.userActivation.isActive; }
 
-  function api(path, body) {
-    var opts = body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : { method: 'GET' };
+  function api(path, body, headers) {
+    var opts = body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : { method: 'GET', headers: {} };
     opts.credentials = 'omit';
+    var token = ext.token();
+    if (token) opts.headers.Authorization = 'Bearer ' + token;
+    for (var h in headers || {}) opts.headers[h] = headers[h];
     return fetch(cfg.site + path, opts).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (d) {
-        if (!r.ok) { var e = new Error(d.error || ('modd.io answered ' + r.status)); e.code = d.code || ''; e.status = r.status; throw e; }
+        if (!r.ok) { var e = new Error(d.error || ('modd.io answered ' + r.status)); e.code = d.code || ''; e.status = r.status; e.live = d.live || null; throw e; }
         return d;
       });
     }, function () { var e = new Error('Could not reach the game servers. Check your connection.'); e.code = 'network'; throw e; });
   }
   function ask(room, region, reconnect) {
-    var body = { game: cfg.game, sim: cfg.sim, portal: cfg.target };
+    var body = { game: cfg.game, sim: sim, portal: cfg.target };
+    if (live) body.followLive = true;
     if (room) body.room = room;
     if (region) body.region = region;
     if (reconnect) body.reconnect = true;
     var guest = storeGet(GUEST_KEY);
     if (guest) body.guest = guest;
-    return accountToken().then(function (token) {
-      if (token) body.crazygamesToken = token;
+    return api('/api/portal/join', body).catch(function (e) {
+      // The sign-in ended (expired, signed out everywhere, banned): on as the guest.
+      if (e.code !== 'signed_out' || !ext.token()) throw e;
+      ext.signedOut();
       return api('/api/portal/join', body);
     }).then(function (d) {
       if (d.guest) storeSet(GUEST_KEY, d.guest);
+      if (d.release && typeof d.release.label === 'string') versionLabel = d.release.label.slice(0, 60);
       join = { ticket: d.ticket, expiresAt: d.expiresAt, room: d.room.name, roomUrl: d.roomUrl, player: d.player, used: false };
       atMenu = false;
+      showVersion();
+      ext.room(join.room);
       return join;
     });
   }
-  function enter(room, region) {
+  // Back into the room the player is in (its seat, even when full); if it closed (a new version was deployed, or it
+  // emptied), on into a new one.
+  function rejoin(room) {
+    return ask(room, null, true).catch(function (e) {
+      if (e.code === 'room_gone' || e.code === 'other_version') return ask();
+      throw e;
+    });
+  }
+  function enter(room, region, same) {
     if (joining) return joining;
-    joining = ask(room, region, false).then(function (j) { joining = null; return j; }, function (e) { joining = null; throw e; });
+    joining = (same ? rejoin(room) : ask(room, region, false)).then(function (j) { joining = null; return j; }, function (e) { joining = null; throw e; });
     return joining;
+  }
+  /** Into that server (same: the one it is in, again) and the game loads afresh there; join is kept if it fails. */
+  function moveTo(room, region, same) {
+    var before = join;
+    join = null;
+    return enter(room, region, same).then(function () { replaced = false; hideDialog(); gameplay(false); reloadFrame(); }, function (e) { join = before; throw e; });
   }
   function freshTicket() {
     if (!join) return enter();
     if (!join.used && join.expiresAt - Date.now() / 1000 > 10) return Promise.resolve(join);
-    var name = join.room;
-    return ask(name, null, true).catch(function (e) {
-      // The room closed (a new version was deployed, or it emptied): on into a new one.
-      if (e.code === 'room_gone' || e.code === 'other_version') { join = null; return enter(); }
-      throw e;
-    });
+    return rejoin(join.room);
   }
   function sendTicket() {
     freshTicket().then(function (j) {
       j.used = true;
-      toFrame({ type: 'moddio:ticket', ticket: j.ticket, roomUrl: j.roomUrl, room: j.room, player: j.player });
-    }, showError);
+      toFrame({ type: 'moddio:ticket', ticket: j.ticket, roomUrl: j.roomUrl, room: j.room, player: j.player, versionLabel: versionLabel || undefined });
+    }, function (e) { if (!newVersion(e)) showError(e); });
   }
 
-  function toFrame(msg) { try { frame.contentWindow.postMessage(msg, location.origin === 'null' ? '*' : location.origin); } catch (e) { /* frame gone */ } }
+  // The live version's frame is on the games host, its origin opaque (sandboxed): '*', as modd.io's play page posts.
+  function toFrame(msg) { try { frame.contentWindow.postMessage(msg, live || location.origin === 'null' ? '*' : location.origin); } catch (e) { /* frame gone */ } }
+
+  // ---- Following the live version (cfg.followLive) ---------------------------------------------
+  function setLive(d) {
+    if (!d || typeof d.sim !== 'string' || typeof d.frame !== 'string' || !/^https?:[/][/]/.test(d.frame)) throw new Error('modd.io sent no version to play.');
+    live = d;
+    sim = d.sim;
+    menu = d.menu === true;
+    if (typeof d.label === 'string') versionLabel = d.label.slice(0, 60);
+    showVersion();
+  }
+  function fetchLive() { return api('/api/portal/live?game=' + encodeURIComponent(cfg.game)).then(setLive); }
+  /** modd.io refused the frame's version (409 new_version, with the live one): the new client loads, and joins afresh. */
+  function newVersion(e) {
+    if (!live || !e || e.code !== 'new_version') return false;
+    try { setLive(e.live); } catch (x) { showError(x); return true; }
+    log('new version', versionLabel);
+    join = null;
+    atMenu = menu;
+    replaced = false;
+    hideDialog();
+    gameplay(false);
+    ext.room(null);
+    reloadFrame();
+    return true;
+  }
 
   window.addEventListener('message', function (ev) {
     if (ev.source !== frame.contentWindow) return;
     var m = ev.data;
     if (!m || typeof m.type !== 'string') return;
     var requestId = String(m.requestId || '').slice(0, 64);
+    if (ext.message(m)) return;
     switch (m.type) {
       case 'moddio:ready':
       case 'moddio:need-ticket':
@@ -299,20 +364,25 @@
         if (join) { failed('Already in a server: switchRoom moves to another.'); break; }
         if (Date.now() - lastSwitch < 2000) { failed('Wait a moment before joining again.'); break; }
         lastSwitch = Date.now();
-        enter(room, region).then(function (j) { toFrame({ type: 'moddio:joined', requestId: requestId, room: j.room }); }, function (e) { failed(e.message); });
+        enter(room, region).then(function (j) { toFrame({ type: 'moddio:joined', requestId: requestId, room: j.room }); }, function (e) { if (!newVersion(e)) failed(e.message); });
         break;
       }
       case 'moddio:leave':
-        if (!join || !cfg.menu) { toFrame({ type: 'moddio:left', requestId: requestId, ok: false, error: join ? 'This game has no menu to go back to.' : 'Not in a server.' }); break; }
+        if (!join || !menu) { toFrame({ type: 'moddio:left', requestId: requestId, ok: false, error: join ? 'This game has no menu to go back to.' : 'Not in a server.' }); break; }
         join = null;
         atMenu = true;
         gameplay(false);
+        ext.room(null);
         toFrame({ type: 'moddio:left', requestId: requestId, ok: true });
         break;
       case 'moddio:rooms-ask':
-        api('/api/portal/rooms?game=' + encodeURIComponent(cfg.game) + '&sim=' + encodeURIComponent(cfg.sim)).then(function (d) {
+        // A join in flight (the first ticket) settles first, so the game is told the server it is joining (it waits 10 s at most).
+        Promise.race([(joining || Promise.resolve()).catch(function () {}), new Promise(function (r) { setTimeout(r, 8000); })]).then(function () {
+          return api('/api/portal/rooms?game=' + encodeURIComponent(cfg.game) + '&sim=' + encodeURIComponent(sim) + (live ? '&followLive=1' : ''));
+        }).then(function (d) {
           toFrame({ type: 'moddio:rooms', requestId: requestId, current: join ? join.room : null, region: d.region || null, regions: d.regions || [], rooms: d.rooms || [] });
         }, function (e) {
+          if (newVersion(e)) return;
           toFrame({ type: 'moddio:rooms', requestId: requestId, current: join ? join.room : null, rooms: [], error: e.message });
         });
         break;
@@ -322,12 +392,13 @@
         var refuse = function (error) { toFrame({ type: 'moddio:switch-failed', requestId: requestId, room: to, error: String(error).slice(0, 200) }); };
         if (!to) { refuse('No server named.'); break; }
         if (m.watch === true) { refuse('Watching isn’t available here.'); break; }
-        if (join && join.room === to) { refuse('Already in that server.'); break; }
-        if (Date.now() - lastSwitch < 2000 || joining) { refuse('Wait a moment before switching servers again.'); break; }
+        // Taking the seat back from another tab only on the player's click (the game is told why).
+        if (replaced && !clicked()) { refuse(REPLACED_WHY); break; }
+        // The server it's in: asked again after the room refused, dropped or replaced it. Entered again, its seat kept.
+        var same = !!join && join.room === to;
+        if (joining || (!same && Date.now() - lastSwitch < 2000)) { refuse('Wait a moment before switching servers again.'); break; }
         lastSwitch = Date.now();
-        var before = join;
-        join = null;
-        enter(to, where).then(function () { gameplay(false); reloadFrame(); }, function (e) { join = before; refuse(e.message); });
+        moveTo(to, where, same).catch(function (e) { if (!newVersion(e)) refuse(e.message); });
         break;
       }
       case 'moddio:offer':
@@ -343,8 +414,10 @@
         if (m.status === 'playing') { loadingDone(); if (!manual && !adBusy) gameplay(true); }
         break;
       case 'moddio:replaced':
+        replaced = true;
         gameplay(false);
-        showError({ message: 'You are playing this game in another tab.' });
+        // handled: the game's onRefused offers its own Play here (SDK playHere).
+        if (!sdkGame || m.handled !== true) showReplaced();
         break;
       case 'moddio:error':
         log('game error:', String(m.message || ''));
@@ -366,7 +439,40 @@
   });
 
   // ---- The page --------------------------------------------------------------------------------
+  var REPLACED_WHY = 'You are playing in another tab. Playing here will disconnect the other tab.';
   function hideOverlay() { overlay.hidden = true; overlay.textContent = ''; }
+  function hideDialog() { dialog.hidden = true; dialog.className = ''; dialog.textContent = ''; }
+  function el(tag, text, cls) { var e = document.createElement(tag); if (text) e.textContent = text; if (cls) e.className = cls; return e; }
+  /** Play here takes the seat back (the other tab is replaced); Not now leaves a small bar with Play here. */
+  function showReplaced() {
+    hideDialog();
+    var box = el('div', '', 'box');
+    box.appendChild(el('h2', 'You are playing in another tab'));
+    box.appendChild(el('p', 'Playing here will disconnect the other tab.'));
+    var row = el('div', '', 'row');
+    var no = el('button', 'Not now', 'no');
+    var go = el('button', 'Play here', 'go');
+    no.type = go.type = 'button';
+    no.onclick = function () { dialog.className = 'bar'; };
+    go.onclick = function () {
+      if (joining) return;
+      hideDialog();
+      overlay.hidden = false; // the spinner while it joins
+      moveTo(join && join.room, undefined, !!join).catch(function (e) { if (!newVersion(e)) showError(e); });
+    };
+    row.appendChild(no);
+    row.appendChild(go);
+    box.appendChild(row);
+    dialog.appendChild(box);
+    dialog.hidden = false;
+    try { go.focus(); } catch (e) { /* not focusable yet */ }
+  }
+  /** The optional version line (cfg.showVersion): while the player isn't in gameplay (the game's menu, a death). */
+  function showVersion() {
+    if (cfg.showVersion !== true) return;
+    versionLine.textContent = versionLabel;
+    versionLine.hidden = !versionLabel || playing;
+  }
   function showError(e) {
     log('error:', e && e.message);
     overlay.hidden = false;
@@ -376,12 +482,18 @@
     var b = document.createElement('button');
     b.type = 'button';
     b.textContent = 'Try again';
-    b.onclick = function () { hideOverlay(); join = null; reloadFrame(); };
+    b.onclick = function () {
+      hideOverlay(); hideDialog(); join = null; replaced = false;
+      // A following export that never got its version (modd.io unreachable at start) asks again.
+      if (cfg.followLive === true && !live) start(); else reloadFrame();
+    };
     overlay.appendChild(p);
     overlay.appendChild(b);
   }
   function gameUrl() { return 'game/index.html?moddio_portal=poki'; }
-  function reloadFrame() { frame.src = gameUrl() + '&r=' + Date.now().toString(36); }
+  // A following export frames the live version's client on the games host, with gameUrl()'s query (the portal).
+  function frameSrc() { return live ? live.frame + (live.frame.indexOf('?') < 0 ? '?' : '&') + gameUrl().split('?')[1] : gameUrl(); }
+  function reloadFrame() { frame.src = frameSrc() + '&r=' + Date.now().toString(36); }
   // Keys and the wheel meant for the game must not scroll the portal's page; a list the game
   // scrolls itself (a shop) still scrolls.
   function scrollable(el, win) {
@@ -404,11 +516,14 @@
   noScroll(window);
   frame.addEventListener('load', function () {
     try { noScroll(frame.contentWindow); } catch (e) { /* no access */ }
+    try { ext.frameLoaded(frame.contentWindow); } catch (e) { log('frame hook failed', e); }
     if (!overlay.firstChild) hideOverlay();
     frame.focus();
     setTimeout(function () { if (!sdkGame) loadingDone(); }, 500);
   });
-  document.addEventListener('pointerdown', function () { if (!adBusy) frame.focus(); });
+  document.addEventListener('pointerdown', function (e) { if (!adBusy && !ext.owns(e.target)) frame.focus(); });
+
+
 
   // ---- Y8 account and pausing (written into export/y8/portal.js by tools/export.mjs) -----------
   // The game frame shows "Sign in with Y8" / "Signed in as <name>" from these messages
@@ -441,8 +556,13 @@
     purchase: function (sku) { return portal.purchase(sku); },
   };
 
-  // A portal SDK whose init never settles (blocked, broken) must not keep the game from loading.
+  // A portal SDK whose init never settles (blocked, broken) must not keep the game from loading; nor a sign-in (4 s).
   settle(portal.init(), 8000).then(function () { portal.loadingStart(); }, function () {}).then(function () {
-    frame.src = gameUrl();
-  });
+    return settle(Promise.resolve().then(ext.init).catch(function (e) { log('sign-in failed', e); }), 4000);
+  }).then(start);
+  function start() {
+    if (cfg.followLive !== true) { frame.src = gameUrl(); return; }
+    overlay.hidden = false;
+    fetchLive().then(function () { frame.src = frameSrc(); }, showError);
+  }
 })();
