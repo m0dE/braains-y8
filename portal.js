@@ -92,7 +92,6 @@
     };
     return a;
   }
-  // Y8 (and any portal without an SDK of its own): no SDK calls, no ads from the portal.
   // ---- Y8 (written into export/y8/portal.js by tools/export.mjs; the Y8 build only) ------------
   // Y8's SDK (https://docs.y8.com/sdk/intro/): y8.sdk().init({ appId, autoLogin }, { gameId, ... }),
   // login() / onAuth() for Y8 accounts, showAd({ type: 'next' | 'reward', ... }) for ads. Y8 runs the
@@ -182,7 +181,7 @@
   }
   var portal = y8();
 
-  // ---- What a portal's build adds (every build: the chat panel, portal-chat.ts; CrazyGames: sign-in) --------------
+  // ---- What a portal's build adds (the CrazyGames build: chat and sign-in, portal-chat.ts) ---------------------
   var ext = {
     /** Before the game's frame loads: a sign-in, waited on for a few seconds. */
     init: function () { return Promise.resolve(); },
@@ -200,12 +199,6 @@
     token: function () { return ''; },
     /** modd.io ended the sign-in (401 signed_out): the player is a guest again. */
     signedOut: noop,
-    /** This portal can sign the player in now (CrazyGames, not signed in yet): the chat offers it. */
-    canSignIn: function () { return false; },
-    /** The portal's sign-in prompt; resolves '' when signed in (or nothing to do), else what to tell the player. */
-    signIn: function () { return Promise.resolve(''); },
-    /** The sign-in changed (signed in, out, or found to be unavailable): the chat redraws. */
-    authChanged: noop,
   };
 
   // ---- Portal events: the game's own calls, else the defaults ---------------------------------
@@ -536,9 +529,61 @@
   document.addEventListener('pointerdown', function (e) { if (!adBusy && !ext.owns(e.target)) frame.focus(); });
 
 
-  // ==== The room chat panel (portal-chat.ts) ====================================================================
+
+  // ==== The portal chat, read-only for guests (from the CrazyGames build's portal-chat.ts; tools/export.mjs portalChat) ===========================================================
   (function () {
-    var signedIn = function () { return !!ext.token(); };
+    var session = null; // { token, name }
+    var linked = true; // false: modd.io has no CrazyGames game for this game (no sign-in offered)
+    var signingIn = null;
+    var cg = function () { var s = portal.sdk && portal.sdk(); return s && s.user && s.user.isUserAccountAvailable ? s.user : null; };
+
+    ext.token = function () { return session ? session.token : ''; };
+    ext.signedOut = function () { session = null; chat.signedIn(); };
+
+    /** The player's CrazyGames token → a modd.io sign-in. Resolves true once signed in. */
+    function signIn() {
+      if (signingIn) return signingIn;
+      var u = cg();
+      if (!u || !linked) return Promise.resolve(false);
+      signingIn = Promise.resolve(u.getUser()).then(function (user) {
+        if (!user) return false;
+        return Promise.resolve(u.getUserToken()).then(function (token) {
+          return api('/api/portal/crazygames/sign-in', { game: cfg.game, token: token });
+        }).then(function (d) {
+          if (!d.session || typeof d.session.token !== 'string') { log('CrazyGames sign-in: playing as a guest', d.guest); return false; }
+          session = { token: d.session.token, name: String(d.session.name || '').slice(0, 40) };
+          log('signed in as', session.name);
+          chat.signedIn();
+          return true;
+        });
+      }).then(function (ok) { signingIn = null; return ok; }, function (e) {
+        signingIn = null;
+        if (e && (e.code === 'crazygames_not_linked' || e.code === 'wrong_crazygames_game')) { linked = false; chat.signedIn(); }
+        log('CrazyGames sign-in failed', e && (e.code || e.message || e));
+        return false;
+      });
+      return signingIn;
+    }
+    /** Signed in after the game joined: back into the same server as the account. */
+    function rejoinAsAccount() {
+      if (!join || joining) return;
+      moveTo(join.room, undefined, true).catch(showError);
+    }
+    ext.init = function () {
+      var u = cg();
+      if (!u) return Promise.resolve();
+      try {
+        u.addAuthListener(function (user) {
+          if (!user || session) return;
+          signIn().then(function (ok) { if (ok) rejoinAsAccount(); });
+        });
+      } catch (e) { log('CrazyGames auth listener failed', e); }
+      return signIn().then(function (ok) {
+        // Finished after the first ticket (a slow sign-in): the game joined as the guest; rejoin as the account. A
+        // guest's ticket not yet handed over is dropped, so the game gets the account's.
+        if (ok && join) { if (join.used) rejoinAsAccount(); else join = null; }
+      });
+    };
 
     // ---- The chat panel ---------------------------------------------------------------------------------------
     var style = document.createElement('style');
@@ -565,11 +610,9 @@
       '#moddio-chat .mc-input{flex:1;min-width:0;font:16px system-ui,sans-serif;padding:3px 7px;border-radius:5px;border:1px solid transparent;background:rgba(255,255,255,.08);color:#fff;touch-action:manipulation;outline:none}',
       '#moddio-chat .mc-input::placeholder{color:rgba(255,255,255,.45)}',
       '#moddio-chat .mc-input:focus{background:rgba(0,0,0,.35);border-color:rgba(255,255,255,.25)}',
-      '#moddio-chat button.mc-send{font:13px system-ui,sans-serif;padding:3px 10px;border-radius:5px;border:0;background:rgba(104,66,255,.75);color:#fff;cursor:pointer}',
-      '#moddio-chat button.mc-send:hover{background:#6842ff}',
-      // Read-only: at most this small, quiet line under the lines (portals with sign-in only).
-      '#moddio-chat button.mc-signin{align-self:flex-start;font:11px system-ui,sans-serif;margin:0 0 3px 4px;padding:1px 4px;border:0;border-radius:3px;background:none;color:rgba(255,255,255,.5);cursor:pointer}',
-      '#moddio-chat button.mc-signin:hover,#moddio-chat button.mc-signin:focus-visible{color:#fff;text-decoration:underline}',
+      '#moddio-chat button.mc-send,#moddio-chat button.mc-signin{font:13px system-ui,sans-serif;padding:3px 10px;border-radius:5px;border:0;background:rgba(104,66,255,.75);color:#fff;cursor:pointer}',
+      '#moddio-chat button.mc-send:hover,#moddio-chat button.mc-signin:hover{background:#6842ff}',
+      '#moddio-chat .mc-signin{margin:4px}',
       '#moddio-chat .mc-menu{position:absolute;left:6px;right:6px;top:6px;z-index:2;background:#1f2937;border:1px solid #4b5563;border-radius:8px;padding:6px;display:flex;flex-direction:column;gap:2px;box-shadow:0 6px 20px rgba(0,0,0,.5);text-shadow:none}',
       '#moddio-chat .mc-menu p{margin:2px 6px 6px;color:#9ca3af;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
       '#moddio-chat .mc-menu button{font:inherit;text-align:left;padding:6px 8px;border:0;border-radius:5px;background:none;color:#f3f4f6;cursor:pointer}',
@@ -613,7 +656,7 @@
       var send = el('button', 'Send', 'mc-send');
       send.type = 'submit';
       form.appendChild(input); form.appendChild(send);
-      var signInButton = el('button', 'Sign in to chat', 'mc-signin');
+      var signInButton = el('button', 'Sign in with CrazyGames to chat', 'mc-signin');
       signInButton.type = 'button';
       var menu = el('div', '', 'mc-menu');
       menu.hidden = true;
@@ -641,13 +684,11 @@
       /** Out of the box, back to the game: a panel the game's Enter opened collapses again, an open one stays. */
       function leave() { if (fromGame || gameLog) { close(); return; } input.value = ''; input.blur(); focusGame(); }
       function showChatError(t) { errorLine.textContent = t; errorLine.hidden = !t; }
-      /** The player may write here: signed in through the portal, and modd.io lets them chat. Else read-only. */
-      function canType() { return signedIn() && canChat; }
       function showForm() {
-        form.hidden = !canType();
-        signInButton.hidden = signedIn() || !ext.canSignIn();
+        form.hidden = !(session && canChat);
+        signInButton.hidden = !!session || !cg() || !linked;
       }
-      function mutedHere(player) { return !signedIn() && localMutes.indexOf(player) >= 0; }
+      function mutedHere(player) { return !session && localMutes.indexOf(player) >= 0; }
 
       function render() {
         list.textContent = '';
@@ -667,8 +708,8 @@
 
       function chatApi(query, body) {
         var guest = storeGet(GUEST_KEY);
-        return api('/api/portal/chat' + (query || ''), body, !signedIn() && guest ? { 'X-Moddio-Guest': guest } : null).catch(function (e) {
-          if (e.code === 'signed_out' && signedIn()) { ext.signedOut(); }
+        return api('/api/portal/chat' + (query || ''), body, !session && guest ? { 'X-Moddio-Guest': guest } : null).catch(function (e) {
+          if (e.code === 'signed_out' && session) { ext.signedOut(); }
           throw e;
         });
       }
@@ -691,7 +732,7 @@
               if (!isOpen() && !m.mine && !gameLog) dot.hidden = false;
             }
           }
-          if (typeof d.canChat === 'boolean' && signedIn()) canChat = d.canChat;
+          if (typeof d.canChat === 'boolean' && session) canChat = d.canChat;
           lines = got;
           showForm();
           render();
@@ -714,12 +755,12 @@
       function showMenu(line) {
         menu.textContent = '';
         menu.appendChild(el('p', String(line.name || '')));
-        var muted = signedIn() ? false : localMutes.indexOf(line.player) >= 0;
+        var muted = session ? false : localMutes.indexOf(line.player) >= 0;
         var m = el('button', muted ? 'Unmute' : 'Mute');
         m.type = 'button';
         m.onclick = function () {
           menu.hidden = true;
-          if (signedIn()) {
+          if (session) {
             chatApi('', { game: cfg.game, room: room, action: 'mute', player: line.player }).then(function () { showChatError('Muted. You won’t see their messages.'); poll(); }, function (e) { showChatError(e.message); });
           } else {
             if (muted) localMutes.splice(localMutes.indexOf(line.player), 1); else localMutes.push(line.player);
@@ -728,12 +769,12 @@
           }
         };
         menu.appendChild(m);
-        var rep = el('button', signedIn() ? 'Report' : 'Sign in to report', 'mc-report');
+        var rep = el('button', session ? 'Report' : 'Sign in to report', 'mc-report');
         rep.type = 'button';
-        rep.hidden = !signedIn() && !ext.canSignIn();
+        rep.hidden = !session && (!cg() || !linked);
         rep.onclick = function () {
           menu.hidden = true;
-          if (!signedIn()) { signInButton.click(); return; }
+          if (!session) { signInButton.click(); return; }
           chatApi('', { game: cfg.game, room: room, action: 'report', message: String(line.id), reason: 'chat' }).then(function () { showChatError('Reported. Thanks.'); }, function (e) { showChatError(e.message); });
         };
         menu.appendChild(rep);
@@ -757,7 +798,7 @@
       form.addEventListener('submit', function (e) {
         e.preventDefault();
         var text = input.value.trim();
-        if (!text || !room || sending || !canType()) return;
+        if (!text || !room || sending || !session) return;
         sending = true;
         showChatError('');
         chatApi('', { game: cfg.game, room: room, text: text, sendId: newSendId() }).then(function () {
@@ -774,12 +815,23 @@
         });
       });
       signInButton.addEventListener('click', function () {
-        if (!ext.canSignIn()) return;
+        var u = cg();
+        if (!u) return;
         signInButton.disabled = true;
         showChatError('');
-        ext.signIn().then(function (error) {
+        // CrazyGames' own prompt, then the token as on launch; the game rejoins its server as the account.
+        Promise.resolve().then(function () { return u.showAuthPrompt(); }).then(function (user) {
+          if (!user) return false;
+          return signIn();
+        }, function (e) {
+          var code = e && (e.code || e.message);
+          if (code === 'userAlreadySignedIn') return signIn();
+          if (code !== 'userCancelled') log('CrazyGames sign-in prompt failed', code);
+          return false;
+        }).then(function (ok) {
           signInButton.disabled = false;
-          if (error && !signedIn()) showChatError(error);
+          if (ok) rejoinAsAccount();
+          else if (!session) showChatError(linked ? 'CrazyGames sign-in didn’t finish.' : 'Chat sign-in isn’t set up for this game yet.');
         });
       });
 
@@ -814,8 +866,7 @@
           played = true;
           reveal();
         },
-        authChanged: function () { canChat = true; showForm(); render(); },
-        canType: function () { return !!room && !root.hidden && canType(); },
+        signedIn: function () { canChat = true; showForm(); render(); },
         openFromGame: function () {
           if (!room || root.hidden) return;
           if (!isOpen()) { setOpen(true); fromGame = true; }
@@ -832,7 +883,6 @@
       };
     })();
 
-    ext.authChanged = chat.authChanged;
     ext.room = function (r) { chat.setRoom(r); };
     ext.playing = function (on) { chat.playing(on); };
     ext.owns = chat.owns;
@@ -842,15 +892,13 @@
       return false;
     };
     // Enter in the game (outside its own fields and buttons) opens the chat, as the platform's page script does on
-    // modd.io: the game's frame is this page's origin, so its keys are seen here. Read-only, Enter stays the game's.
-    // A following export's frame is the games host's (cross-origin): there the game's own moddio:chat-focus does it.
+    // modd.io: the game's frame is this page's origin, so its keys are seen here.
     ext.frameLoaded = function (win) {
-      try { win.document; } catch (e) { return; }
       win.addEventListener('keydown', function (e) {
         if (e.key !== 'Enter' || e.repeat || e.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.defaultPrevented) return;
         var t = e.target;
         if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(t.tagName || ''))) return;
-        if (!room() || !chat.canType()) return;
+        if (!room()) return;
         e.preventDefault();
         chat.openFromGame();
       });
