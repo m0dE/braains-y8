@@ -530,6 +530,383 @@
 
 
 
+  // ==== The portal chat, read-only for guests (from the CrazyGames build's portal-chat.ts; tools/export.mjs portalChat) ===========================================================
+  (function () {
+    var session = null; // { token, name }
+    var linked = true; // false: modd.io has no CrazyGames game for this game (no sign-in offered)
+    var signingIn = null;
+    var cg = function () { var s = portal.sdk && portal.sdk(); return s && s.user && s.user.isUserAccountAvailable ? s.user : null; };
+
+    ext.token = function () { return session ? session.token : ''; };
+    ext.signedOut = function () { session = null; chat.signedIn(); };
+
+    /** The player's CrazyGames token → a modd.io sign-in. Resolves true once signed in. */
+    function signIn() {
+      if (signingIn) return signingIn;
+      var u = cg();
+      if (!u || !linked) return Promise.resolve(false);
+      signingIn = Promise.resolve(u.getUser()).then(function (user) {
+        if (!user) return false;
+        return Promise.resolve(u.getUserToken()).then(function (token) {
+          return api('/api/portal/crazygames/sign-in', { game: cfg.game, token: token });
+        }).then(function (d) {
+          if (!d.session || typeof d.session.token !== 'string') { log('CrazyGames sign-in: playing as a guest', d.guest); return false; }
+          session = { token: d.session.token, name: String(d.session.name || '').slice(0, 40) };
+          log('signed in as', session.name);
+          chat.signedIn();
+          return true;
+        });
+      }).then(function (ok) { signingIn = null; return ok; }, function (e) {
+        signingIn = null;
+        if (e && (e.code === 'crazygames_not_linked' || e.code === 'wrong_crazygames_game')) { linked = false; chat.signedIn(); }
+        log('CrazyGames sign-in failed', e && (e.code || e.message || e));
+        return false;
+      });
+      return signingIn;
+    }
+    /** Signed in after the game joined: back into the same server as the account. */
+    function rejoinAsAccount() {
+      if (!join || joining) return;
+      moveTo(join.room, undefined, true).catch(showError);
+    }
+    ext.init = function () {
+      var u = cg();
+      if (!u) return Promise.resolve();
+      try {
+        u.addAuthListener(function (user) {
+          if (!user || session) return;
+          signIn().then(function (ok) { if (ok) rejoinAsAccount(); });
+        });
+      } catch (e) { log('CrazyGames auth listener failed', e); }
+      return signIn().then(function (ok) {
+        // Finished after the first ticket (a slow sign-in): the game joined as the guest; rejoin as the account. A
+        // guest's ticket not yet handed over is dropped, so the game gets the account's.
+        if (ok && join) { if (join.used) rejoinAsAccount(); else join = null; }
+      });
+    };
+
+    // ---- The chat panel ---------------------------------------------------------------------------------------
+    var style = document.createElement('style');
+    // Light over the game: a faded, borderless panel that gets darker only while pointed at or typed in; no
+    // scrollbar (the lines still scroll with the wheel, a drag or the keys).
+    style.textContent = [
+      '#moddio-chat{position:fixed;left:max(8px,env(safe-area-inset-left));bottom:max(8px,env(safe-area-inset-bottom));z-index:3;font:13px system-ui,sans-serif;color:rgba(243,244,246,.92);display:flex;flex-direction:column-reverse;align-items:flex-start;gap:6px;pointer-events:none}',
+      '#moddio-chat>*{pointer-events:auto}',
+      '#moddio-chat .mc-toggle{position:relative;width:34px;height:34px;border-radius:50%;border:0;background:rgba(0,0,0,.35);color:rgba(255,255,255,.85);display:grid;place-items:center;cursor:pointer;padding:0;transition:background .15s}',
+      '#moddio-chat .mc-toggle:hover,#moddio-chat .mc-toggle:focus-visible{background:rgba(0,0,0,.6);color:#fff}',
+      '#moddio-chat .mc-dot{position:absolute;top:3px;right:3px;width:8px;height:8px;border-radius:50%;background:#ef4444}',
+      '#moddio-chat .mc-panel{width:min(260px,calc(100vw - 16px));display:flex;flex-direction:column;background:rgba(0,0,0,.28);border-radius:8px;overflow:hidden;position:relative;text-shadow:0 1px 2px rgba(0,0,0,.6);transition:background .15s}',
+      '#moddio-chat .mc-panel:hover,#moddio-chat .mc-panel:focus-within{background:rgba(10,14,24,.68)}',
+      '#moddio-chat .mc-close{position:absolute;top:2px;right:2px;z-index:1;width:22px;height:22px;border:0;border-radius:50%;background:none;color:rgba(255,255,255,.55);font:16px/22px system-ui,sans-serif;text-align:center;cursor:pointer;padding:0}',
+      '#moddio-chat .mc-close:hover,#moddio-chat .mc-close:focus-visible{background:rgba(255,255,255,.12);color:#fff}',
+      '#moddio-chat .mc-lines{list-style:none;margin:0;padding:5px 24px 4px 8px;overflow-y:auto;max-height:calc(6 * 1.35em + 9px);min-height:calc(2 * 1.35em);overscroll-behavior:contain;touch-action:pan-y;word-wrap:break-word;scrollbar-width:none;-ms-overflow-style:none}',
+      '#moddio-chat .mc-lines::-webkit-scrollbar{display:none;width:0;height:0}',
+      '#moddio-chat .mc-lines li{margin:0;line-height:1.35;cursor:pointer;border-radius:3px}',
+      '#moddio-chat .mc-lines li:hover{background:rgba(255,255,255,.06)}',
+      '#moddio-chat .mc-lines b{color:rgba(147,197,253,.95);font-weight:600}',
+      '#moddio-chat .mc-lines .mc-announce{color:rgba(252,211,77,.95);cursor:default}',
+      '#moddio-chat .mc-error{margin:0;padding:2px 8px;color:#fca5a5;font-size:12px}',
+      '#moddio-chat .mc-form{display:flex;gap:4px;padding:4px}',
+      '#moddio-chat .mc-input{flex:1;min-width:0;font:16px system-ui,sans-serif;padding:3px 7px;border-radius:5px;border:1px solid transparent;background:rgba(255,255,255,.08);color:#fff;touch-action:manipulation;outline:none}',
+      '#moddio-chat .mc-input::placeholder{color:rgba(255,255,255,.45)}',
+      '#moddio-chat .mc-input:focus{background:rgba(0,0,0,.35);border-color:rgba(255,255,255,.25)}',
+      '#moddio-chat button.mc-send,#moddio-chat button.mc-signin{font:13px system-ui,sans-serif;padding:3px 10px;border-radius:5px;border:0;background:rgba(104,66,255,.75);color:#fff;cursor:pointer}',
+      '#moddio-chat button.mc-send:hover,#moddio-chat button.mc-signin:hover{background:#6842ff}',
+      '#moddio-chat .mc-signin{margin:4px}',
+      '#moddio-chat .mc-menu{position:absolute;left:6px;right:6px;top:6px;z-index:2;background:#1f2937;border:1px solid #4b5563;border-radius:8px;padding:6px;display:flex;flex-direction:column;gap:2px;box-shadow:0 6px 20px rgba(0,0,0,.5);text-shadow:none}',
+      '#moddio-chat .mc-menu p{margin:2px 6px 6px;color:#9ca3af;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '#moddio-chat .mc-menu button{font:inherit;text-align:left;padding:6px 8px;border:0;border-radius:5px;background:none;color:#f3f4f6;cursor:pointer}',
+      '#moddio-chat .mc-menu button:hover{background:rgba(255,255,255,.08)}',
+      '#moddio-chat .mc-menu button.mc-report{color:#fca5a5}',
+      '#moddio-chat[hidden],#moddio-chat [hidden]{display:none!important}',
+    ].join('\n');
+    document.head.appendChild(style);
+
+    var chat = (function () {
+      var root = el('div');
+      root.id = 'moddio-chat';
+      root.hidden = true;
+      var toggle = el('button', '', 'mc-toggle');
+      toggle.type = 'button';
+      toggle.setAttribute('aria-label', 'Chat');
+      toggle.setAttribute('aria-expanded', 'false');
+      var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('width', '20'); svg.setAttribute('height', '20'); svg.setAttribute('aria-hidden', 'true');
+      var path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('fill', 'currentColor');
+      path.setAttribute('d', 'M4 4h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9l-5 4v-4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z');
+      svg.appendChild(path);
+      toggle.appendChild(svg);
+      var dot = el('span', '', 'mc-dot');
+      dot.hidden = true;
+      toggle.appendChild(dot);
+      var panel = el('div', '', 'mc-panel');
+      panel.hidden = true;
+      var closeButton = el('button', '\u00d7', 'mc-close');
+      closeButton.type = 'button';
+      closeButton.setAttribute('aria-label', 'Close chat');
+      var list = el('ol', '', 'mc-lines');
+      list.setAttribute('aria-live', 'polite');
+      var errorLine = el('p', '', 'mc-error');
+      errorLine.hidden = true;
+      var form = el('form', '', 'mc-form');
+      var input = el('input', '', 'mc-input');
+      input.type = 'text'; input.maxLength = 200; input.autocomplete = 'off';
+      input.setAttribute('enterkeyhint', 'send'); input.setAttribute('aria-label', 'Message'); input.placeholder = 'Say something';
+      var send = el('button', 'Send', 'mc-send');
+      send.type = 'submit';
+      form.appendChild(input); form.appendChild(send);
+      var signInButton = el('button', 'Sign in with CrazyGames to chat', 'mc-signin');
+      signInButton.type = 'button';
+      var menu = el('div', '', 'mc-menu');
+      menu.hidden = true;
+      panel.appendChild(closeButton); panel.appendChild(list); panel.appendChild(errorLine); panel.appendChild(form); panel.appendChild(signInButton); panel.appendChild(menu);
+      root.appendChild(toggle); root.appendChild(panel);
+      document.body.appendChild(root);
+
+      var MUTE_KEY = 'moddio:portal-mutes:' + cfg.game;
+      var localMutes = (function () { try { var a = JSON.parse(storeGet(MUTE_KEY) || '[]'); return Array.isArray(a) ? a.slice(0, 500) : []; } catch (e) { return []; } })();
+      // Closed with the x: it stays a balloon (in later rooms and visits too) until opened again.
+      var CLOSED_KEY = 'moddio:portal-chat-closed';
+      var room = null, played = false, canChat = true, seen = null, lastActive = Date.now(), tick = 0, timer = null, sending = false, fromGame = false, gameLog = false, lines = [];
+
+      function isOpen() { return !panel.hidden; }
+      function focusGame() { try { frame.focus(); frame.contentWindow.focus(); } catch (e) { /* not reachable */ } }
+      function setOpen(on) {
+        panel.hidden = !on;
+        toggle.hidden = on; // one or the other: the open panel has its own close
+        menu.hidden = true;
+        toggle.setAttribute('aria-expanded', String(on));
+        if (on) { dot.hidden = true; list.scrollTop = list.scrollHeight; } else fromGame = false;
+        focusGame();
+      }
+      function close() { input.value = ''; showChatError(''); setOpen(false); }
+      /** Out of the box, back to the game: a panel the game's Enter opened collapses again, an open one stays. */
+      function leave() { if (fromGame || gameLog) { close(); return; } input.value = ''; input.blur(); focusGame(); }
+      function showChatError(t) { errorLine.textContent = t; errorLine.hidden = !t; }
+      function showForm() {
+        form.hidden = !(session && canChat);
+        signInButton.hidden = !!session || !cg() || !linked;
+      }
+      function mutedHere(player) { return !session && localMutes.indexOf(player) >= 0; }
+
+      function render() {
+        list.textContent = '';
+        if (gameLog) return;
+        var shown = lines.filter(function (l) { return !mutedHere(l.player); }).slice(-50);
+        for (var i = 0; i < shown.length; i++) {
+          var l = shown[i];
+          var li = el('li', '', l.announcement ? 'mc-announce' : '');
+          var who = el('b', l.announcement ? '' : String(l.name || '') + ': ');
+          li.appendChild(who);
+          li.appendChild(document.createTextNode(l.media && !l.text ? '[picture]' : String(l.text || '')));
+          if (!l.announcement && !l.mine) li.onclick = (function (line) { return function () { showMenu(line); }; })(l);
+          list.appendChild(li);
+        }
+        if (isOpen()) list.scrollTop = list.scrollHeight;
+      }
+
+      function chatApi(query, body) {
+        var guest = storeGet(GUEST_KEY);
+        return api('/api/portal/chat' + (query || ''), body, !session && guest ? { 'X-Moddio-Guest': guest } : null).catch(function (e) {
+          if (e.code === 'signed_out' && session) { ext.signedOut(); }
+          throw e;
+        });
+      }
+
+      function poll() {
+        var r = room;
+        if (!r) return;
+        chatApi('?game=' + encodeURIComponent(cfg.game) + '&room=' + encodeURIComponent(r)).then(function (d) {
+          if (room !== r) return;
+          var got = Array.isArray(d.messages) ? d.messages : [];
+          if (!seen || seen.room !== r) { seen = { room: r, ids: {} }; for (var i = 0; i < got.length; i++) seen.ids[got[i].id] = 1; }
+          else {
+            for (var j = 0; j < got.length; j++) {
+              var m = got[j];
+              if (seen.ids[m.id]) continue;
+              seen.ids[m.id] = 1;
+              lastActive = Date.now();
+              if (m.announcement || mutedHere(m.player)) continue;
+              toFrame({ type: 'moddio:chat', id: String(m.id), player: String(m.player), name: String(m.name || ''), text: String(m.text || '') });
+              if (!isOpen() && !m.mine && !gameLog) dot.hidden = false;
+            }
+          }
+          if (typeof d.canChat === 'boolean' && session) canChat = d.canChat;
+          lines = got;
+          showForm();
+          render();
+          if (d.notice && d.notice.text) showChatError(String(d.notice.text));
+        }, function (e) { if (e.status !== 429) log('chat read failed', e.code || e.message); });
+      }
+      function schedule() {
+        if (timer) clearInterval(timer);
+        timer = null;
+        if (!room) return;
+        poll();
+        timer = setInterval(function () {
+          if (document.hidden) return;
+          // A room nobody has written in for a minute is read every other tick (as the play page does).
+          if (Date.now() - lastActive > 60000 && tick++ % 2) return;
+          poll();
+        }, 2000);
+      }
+
+      function showMenu(line) {
+        menu.textContent = '';
+        menu.appendChild(el('p', String(line.name || '')));
+        var muted = session ? false : localMutes.indexOf(line.player) >= 0;
+        var m = el('button', muted ? 'Unmute' : 'Mute');
+        m.type = 'button';
+        m.onclick = function () {
+          menu.hidden = true;
+          if (session) {
+            chatApi('', { game: cfg.game, room: room, action: 'mute', player: line.player }).then(function () { showChatError('Muted. You won’t see their messages.'); poll(); }, function (e) { showChatError(e.message); });
+          } else {
+            if (muted) localMutes.splice(localMutes.indexOf(line.player), 1); else localMutes.push(line.player);
+            storeSet(MUTE_KEY, JSON.stringify(localMutes));
+            render();
+          }
+        };
+        menu.appendChild(m);
+        var rep = el('button', session ? 'Report' : 'Sign in to report', 'mc-report');
+        rep.type = 'button';
+        rep.hidden = !session && (!cg() || !linked);
+        rep.onclick = function () {
+          menu.hidden = true;
+          if (!session) { signInButton.click(); return; }
+          chatApi('', { game: cfg.game, room: room, action: 'report', message: String(line.id), reason: 'chat' }).then(function () { showChatError('Reported. Thanks.'); }, function (e) { showChatError(e.message); });
+        };
+        menu.appendChild(rep);
+        var cancel = el('button', 'Cancel');
+        cancel.type = 'button';
+        cancel.onclick = function () { menu.hidden = true; };
+        menu.appendChild(cancel);
+        menu.hidden = false;
+      }
+
+      toggle.addEventListener('click', function () { fromGame = false; storeSet(CLOSED_KEY, ''); setOpen(true); });
+      closeButton.addEventListener('click', function () { storeSet(CLOSED_KEY, '1'); close(); });
+      input.addEventListener('keydown', function (e) {
+        e.stopPropagation();
+        if (e.isComposing) return;
+        if (e.key === 'Escape' || (e.key === 'Enter' && !input.value.trim())) { e.preventDefault(); leave(); }
+      });
+      function newSendId() {
+        try { return crypto.randomUUID(); } catch (e) { return 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 12); }
+      }
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var text = input.value.trim();
+        if (!text || !room || sending || !session) return;
+        sending = true;
+        showChatError('');
+        chatApi('', { game: cfg.game, room: room, text: text, sendId: newSendId() }).then(function () {
+          sending = false;
+          input.value = '';
+          lastActive = Date.now();
+          poll();
+          if ((fromGame || gameLog) && isOpen()) setOpen(false);
+          else if (window.matchMedia && matchMedia('(pointer: fine)').matches) focusGame();
+          else input.blur();
+        }, function (err) {
+          sending = false;
+          showChatError((err && err.message) || 'That didn’t send.');
+        });
+      });
+      signInButton.addEventListener('click', function () {
+        var u = cg();
+        if (!u) return;
+        signInButton.disabled = true;
+        showChatError('');
+        // CrazyGames' own prompt, then the token as on launch; the game rejoins its server as the account.
+        Promise.resolve().then(function () { return u.showAuthPrompt(); }).then(function (user) {
+          if (!user) return false;
+          return signIn();
+        }, function (e) {
+          var code = e && (e.code || e.message);
+          if (code === 'userAlreadySignedIn') return signIn();
+          if (code !== 'userCancelled') log('CrazyGames sign-in prompt failed', code);
+          return false;
+        }).then(function (ok) {
+          signInButton.disabled = false;
+          if (ok) rejoinAsAccount();
+          else if (!session) showChatError(linked ? 'CrazyGames sign-in didn’t finish.' : 'Chat sign-in isn’t set up for this game yet.');
+        });
+      });
+
+      showForm();
+      /**
+       * Shown only in a room, once the player has played there (the game's gameplay start, or its first frame for a
+       * game that reports none): never at the game's menu or while it loads. It stays through deaths and ads in that
+       * room. It opens by default, unless the player closed it, or the game draws its own chat log (just the balloon).
+       */
+      function reveal() {
+        var show = !!room && played;
+        if (show === !root.hidden) return;
+        root.hidden = !show;
+        if (!show) { setOpen(false); return; }
+        if (!gameLog && storeGet(CLOSED_KEY) !== '1') setOpen(true);
+        else setOpen(false);
+      }
+      return {
+        setRoom: function (next) {
+          if (next === room) return;
+          room = next;
+          played = false;
+          seen = null;
+          lines = [];
+          list.textContent = '';
+          showChatError('');
+          reveal();
+          schedule();
+        },
+        playing: function (on) {
+          if (!on || played || !room) return;
+          played = true;
+          reveal();
+        },
+        signedIn: function () { canChat = true; showForm(); render(); },
+        openFromGame: function () {
+          if (!room || root.hidden) return;
+          if (!isOpen()) { setOpen(true); fromGame = true; }
+          else if (fromGame && form.hidden) { setOpen(false); return; }
+          if (!form.hidden) input.focus();
+        },
+        setGameLog: function (on) {
+          if (gameLog === on) return;
+          gameLog = on;
+          list.hidden = on;
+          if (on) { dot.hidden = true; list.textContent = ''; } else render();
+        },
+        owns: function (t) { return !!t && root.contains(t); },
+      };
+    })();
+
+    ext.room = function (r) { chat.setRoom(r); };
+    ext.playing = function (on) { chat.playing(on); };
+    ext.owns = chat.owns;
+    ext.message = function (m) {
+      if (m.type === 'moddio:chat-ui') { chat.setGameLog(m.log === true); return true; }
+      if (m.type === 'moddio:chat-focus') { chat.openFromGame(); return true; }
+      return false;
+    };
+    // Enter in the game (outside its own fields and buttons) opens the chat, as the platform's page script does on
+    // modd.io: the game's frame is this page's origin, so its keys are seen here.
+    ext.frameLoaded = function (win) {
+      win.addEventListener('keydown', function (e) {
+        if (e.key !== 'Enter' || e.repeat || e.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.defaultPrevented) return;
+        var t = e.target;
+        if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(t.tagName || ''))) return;
+        if (!room()) return;
+        e.preventDefault();
+        chat.openFromGame();
+      });
+    };
+    function room() { return join && join.room; }
+  })();
+
+
   // ---- Y8 account and pausing (written into export/y8/portal.js by tools/export.mjs) -----------
   // The game frame shows "Sign in with Y8" / "Signed in as <name>" from these messages
   // (client/portalaccount.ts) and asks for the sign-in with 'moddio:portal-login'.
