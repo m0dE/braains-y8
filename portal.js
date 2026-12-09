@@ -187,6 +187,8 @@
     init: function () { return Promise.resolve(); },
     /** The room the player is in now (null: none). */
     room: noop,
+    /** The player is in gameplay now (true) or not (the game's menu, a death, an ad): portal gameplay start / stop. */
+    playing: noop,
     /** A message from the game this build handles itself: true if it did. */
     message: function () { return false; },
     /** The game's frame loaded (its window). */
@@ -211,6 +213,7 @@
     playing = on;
     if (on) portal.gameplayStart(); else portal.gameplayStop();
     showVersion();
+    ext.playing(on);
   }
   function pauseGame(paused) {
     toFrame({ type: 'moddio:ad-pause', paused: paused });
@@ -321,6 +324,8 @@
     live = d;
     sim = d.sim;
     menu = d.menu === true;
+    // The live version decides whether the game opens at its menu, not the folder the export was made from.
+    if (!join) atMenu = menu;
     if (typeof d.label === 'string') versionLabel = d.label.slice(0, 60);
     showVersion();
   }
